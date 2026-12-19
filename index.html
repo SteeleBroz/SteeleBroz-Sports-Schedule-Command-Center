@@ -443,7 +443,7 @@ RULES:
 14. Read the actual date numbers printed on the calendar. Those numbers are the truth. Do not decide the date from which column an event sits in.
 15. Fill in day_of_week with the full day name for that date, like Monday or Tuesday.
 16. Check every row before you send it back. Make sure the day name really is the day for that date and year (September 1, 2026 is a Tuesday). If a row does not line up, leave it out and tell me which one you left out and why.
-17. Always include the year in event_date. If the calendar does not show a year anywhere, use 2026.
+17. Always include the year in event_date. If the calendar does not show a year anywhere, use the next time that date comes up after today. For example, in December a January date belongs to next year.
 18. Read the day headers across the top of the grid and use those. Some calendars start the week on Sunday and some start on Monday, so do not assume either one.
 19. If the photo is sideways or upside down, turn it the right way first, then read the day headers and the date numbers.
 
@@ -2122,6 +2122,48 @@ lucide.createIcons();
 }
 
 // Render season table
+let seasonPastOpen = false;
+let deletingPastEvents = false;
+
+// Season names by month: Winter Dec to Feb, Spring Mar to May, Summer Jun to Aug, Fall Sep to Nov.
+function seasonLabelFor(dateStr) {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return 'No Date';
+  const y = parseInt(dateStr.slice(0, 4), 10);
+  const m = parseInt(dateStr.slice(5, 7), 10);
+  if (m === 12) return `Winter ${y}/${String(y + 1).slice(2)}`;
+  if (m <= 2) return `Winter ${y - 1}/${String(y).slice(2)}`;
+  if (m <= 5) return `Spring ${y}`;
+  if (m <= 8) return `Summer ${y}`;
+  return `Fall ${y}`;
+}
+
+// Deletes the past events shown, after a confirm. Keeps a copy on this device first,
+// runs once at a time, and deletes in small batches for this schedule only.
+async function deletePastSeasonEvents(list, btn) {
+  if (deletingPastEvents || !list || !list.length || isViewOnly || !currentUserId) return;
+  const ok = confirm(`Delete ${list.length} past events? This cannot be undone. They will also be removed from your share view and dashboard.`);
+  if (!ok) return;
+  deletingPastEvents = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Deleting...'; }
+  try { localStorage.setItem('sbDeletedPastEventsCopy', JSON.stringify({ saved_at: new Date().toISOString(), events: list })); } catch (e) {}
+  const ids = list.map(ev => ev.backend_id).filter(Boolean);
+  let failed = 0;
+  for (let i = 0; i < ids.length; i += 40) {
+    const batch = ids.slice(i, i + 40).map(id => `"${String(id).replace(/"/g, '')}"`).join(',');
+    try {
+      const res = await fetch(`${window.dataSdk.supabaseUrl}/rest/v1/steelebroz_events?setup_code=eq.${encodeURIComponent(currentUserId)}&backend_id=in.(${encodeURIComponent(batch)})`, {
+        method: 'DELETE',
+        headers: { 'apikey': window.dataSdk.supabaseKey, 'Authorization': `Bearer ${window.dataSdk.supabaseKey}` }
+      });
+      if (!res.ok) failed++;
+    } catch (e) { failed++; }
+  }
+  deletingPastEvents = false;
+  seasonPastOpen = false;
+  await window.dataSdk.loadData();
+  if (failed) alert('Some past events could not be deleted. Please try again.');
+}
+
 function renderSeason() {
 const body = document.getElementById('seasonBody');
 const empty = document.getElementById('emptySeason');
@@ -2147,7 +2189,39 @@ return;
 }
 empty.classList.add('hidden');
 
-sorted.forEach(ev => {
+// Upcoming events first, starting today, grouped by season. Past events sit in one
+// folded section at the bottom, newest first, with an option to delete them.
+const nowSeason = new Date();
+const upcomingEvents = sorted.filter(ev => !eventIsPast(ev, nowSeason));
+const pastEvents = sorted.filter(ev => eventIsPast(ev, nowSeason)).reverse();
+const seasonItems = [];
+const pushGrouped = (list, past) => {
+  let last = null;
+  list.forEach(ev => {
+    const label = seasonLabelFor(ev.event_date);
+    if (label !== last) { seasonItems.push({ header: label, past }); last = label; }
+    seasonItems.push({ ev, past });
+  });
+};
+pushGrouped(upcomingEvents, false);
+if (pastEvents.length) { seasonItems.push({ pastToggle: true }); pushGrouped(pastEvents, true); }
+
+seasonItems.forEach(item => {
+if (item.pastToggle) {
+const toggleRow = document.createElement('tr');
+toggleRow.innerHTML = `<td colspan="9" class="py-3 px-2 bg-gray-100"><div class="flex items-center justify-between gap-2 flex-wrap"><button type="button" class="season-past-toggle text-sm font-bold text-gray-700">${seasonPastOpen ? '▾' : '▸'} Past Events (${pastEvents.length})</button>${(!isViewOnly && seasonPastOpen) ? '<button type="button" class="season-past-delete text-xs font-semibold text-red-600 bg-red-50 px-3 py-1.5 rounded-lg">Delete Past Events</button>' : ''}</div></td>`;
+body.appendChild(toggleRow);
+return;
+}
+if (item.header) {
+if (item.past && !seasonPastOpen) return;
+const headRow = document.createElement('tr');
+headRow.innerHTML = `<td colspan="9" class="pt-4 pb-2 px-2 text-xs font-bold uppercase tracking-wider ${item.past ? 'text-gray-400' : 'text-gray-700'} bg-gray-50 border-b border-gray-200">${item.header}</td>`;
+body.appendChild(headRow);
+return;
+}
+if (item.past && !seasonPastOpen) return;
+const ev = item.ev;
 const d = ev.event_date ? parseDate(ev.event_date) : null;
 const row = document.createElement('tr');
 row.className = 'border-b border-gray-100 hover:bg-gray-50 transition' + (eventIsPast(ev) ? ' event-past' : '');
@@ -2177,6 +2251,11 @@ body.appendChild(row);
 });
 
 lucide.createIcons();
+
+const pastToggleBtn = body.querySelector('.season-past-toggle');
+if (pastToggleBtn) pastToggleBtn.addEventListener('click', () => { seasonPastOpen = !seasonPastOpen; renderSeason(); });
+const pastDeleteBtn = body.querySelector('.season-past-delete');
+if (pastDeleteBtn) pastDeleteBtn.addEventListener('click', () => deletePastSeasonEvents(pastEvents, pastDeleteBtn));
 
 body.querySelectorAll('.season-dup-btn').forEach(btn => {
 btn.addEventListener('click', () => openDuplicateForm(btn.dataset.id));
@@ -3088,7 +3167,7 @@ RULES:
 14. Read the actual date numbers printed on the calendar. Those numbers are the truth. Do not decide the date from which column an event sits in.
 15. Fill in day_of_week with the full day name for that date, like Monday or Tuesday.
 16. Check every row before you send it back. Make sure the day name really is the day for that date and year (September 1, 2026 is a Tuesday). If a row does not line up, leave it out and tell me which one you left out and why.
-17. Always include the year in event_date. If the calendar does not show a year anywhere, use 2026.
+17. Always include the year in event_date. If the calendar does not show a year anywhere, use the next time that date comes up after today. For example, in December a January date belongs to next year.
 18. Read the day headers across the top of the grid and use those. Some calendars start the week on Sunday and some start on Monday, so do not assume either one.
 19. If the photo is sideways or upside down, turn it the right way first, then read the day headers and the date numbers.
 
@@ -3175,6 +3254,9 @@ if (!raw) return null;
 const text = String(raw).trim();
 if (!text) return null;
 const currentYear = new Date().getFullYear();
+// With no year printed, use the next time the date comes up. A date more than about 2 months
+// before today belongs to next year, so a January schedule read in December lands in the new year.
+const upcomingYear = (m, d) => { const t = new Date(); t.setHours(0, 0, 0, 0); t.setDate(t.getDate() - 60); return new Date(currentYear, m, d) < t ? currentYear + 1 : currentYear; };
 let year = null;
 let monthIndex = null;
 let day = null;
@@ -3193,7 +3275,7 @@ parts = text.match(/^(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{2,4}))?$/);
 if (parts) {
 monthIndex = parseInt(parts[1], 10) - 1;
 day = parseInt(parts[2], 10);
-year = parts[3] ? parseInt(parts[3], 10) : currentYear;
+year = parts[3] ? parseInt(parts[3], 10) : upcomingYear(monthIndex, day);
 if (year < 100) year += 2000;
 }
 }
@@ -3205,9 +3287,9 @@ const foundMonth = IMPORT_MONTH_NAMES.findIndex(name => lower.includes(name.slic
 if (foundMonth !== -1) {
 monthIndex = foundMonth;
 const yearMatch = lower.match(/\d{4}/);
-year = yearMatch ? parseInt(yearMatch[0], 10) : currentYear;
 const dayMatch = lower.replace(/\d{4}/, ' ').match(/\d{1,2}/);
 if (dayMatch) day = parseInt(dayMatch[0], 10);
+year = yearMatch ? parseInt(yearMatch[0], 10) : (day !== null ? upcomingYear(monthIndex, day) : currentYear);
 }
 }
 
@@ -3267,8 +3349,13 @@ const [child_name, sport, event_type, chaperone, event_date, event_time, locatio
 // Day of week check. A sideways photo or a Sunday first grid can shift every event
 // by one day, so when the AI names a day we make sure that date really is that day.
 // If it is not, we leave the event out rather than put the wrong day on the schedule.
-const dateInfo = readImportDate(event_date);
+let dateInfo = readImportDate(event_date);
 const claimedDay = normalizeDayName(day_of_week);
+if (dateInfo && claimedDay && claimedDay !== dateInfo.weekday) {
+// The year may be off by one, like a 2027 schedule read as 2026. If the day name fits next year, use it.
+const nextYear = readImportDate(String(parseInt(dateInfo.iso.slice(0, 4), 10) + 1) + dateInfo.iso.slice(4));
+if (nextYear && nextYear.weekday === claimedDay) dateInfo = nextYear;
+}
 if (dateInfo && claimedDay && claimedDay !== dateInfo.weekday) {
 skippedImportEvents.push({
 date: dateInfo.iso,

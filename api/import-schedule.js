@@ -144,7 +144,7 @@ module.exports = async function handler(req, res) {
   const today = todayInNewYork();
   const prompt = `${basePrompt}
 
-TODAY: Today is ${today.long} (America/New_York). The current year is ${today.year}. Use this to work out the year when the schedule does not print one.
+TODAY: Today is ${today.long} (America/New_York). The current year is ${today.year}. When the schedule does not print a year, use the next time that date comes up after today. A date more than about 2 months before today belongs to next year, so in December a January date is next year. If a day name is printed, pick the year where that date falls on that day.
 
 READING A CALENDAR GRID: First find which way is up by the month name and the day headers. Each box has one date number printed in it. An event belongs to the date number printed inside the same box as the event text, never the box next to it. Before you answer, look at each event again and confirm the date number in its box and the day header above that column.
 
